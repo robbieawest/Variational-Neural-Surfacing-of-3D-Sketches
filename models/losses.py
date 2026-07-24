@@ -85,7 +85,8 @@ def latent_rg_loss(latent_reg, device):
 
 class FlowLoss(nn.Module):
     def __init__(self, weights=None, loss_type='siren_supervised', div_decay='none',
-                 div_type='l1', bidirectional_morse=True, udf=False):
+                 div_type='l1', bidirectional_morse=True, udf=False,
+                 iso_after=200, smooth_after=None):
         super().__init__()
         if weights is None:
             weights = [3e3, 1e2, 1e2, 5e1, 1e2, 1e1]
@@ -96,6 +97,10 @@ class FlowLoss(nn.Module):
         self.use_morse = True if 'morse' in self.loss_type else False
         self.bidirectional_morse = bidirectional_morse
         self.udf = udf
+        # staged loss schedule; iso_after replaces the hardcoded 200 below and
+        # L_smooth can be delayed past it (never before: it needs S).
+        self.iso_after = iso_after
+        self.smooth_after = iso_after if smooth_after is None else max(smooth_after, iso_after)
 
     def forward(self, output_pred, mnfld_points, nonmnfld_points, curve_points=None, sub_curve_points=None, curve_tangents=None, knn_idx=None, grid_evaluator=None, iter=None):
         dims = nonmnfld_points.shape[-1]
@@ -121,7 +126,7 @@ class FlowLoss(nn.Module):
         near_tangents = curve_tangents
         iso_points = mnfld_points
 
-        if iso_points is None or iter <= 200:
+        if iso_points is None or iter <= self.iso_after:
             iso_points = None
             ps_points = torch.cat([near_points], dim=1)
             ps_normals = torch.cat([near_pred], dim=1)
@@ -174,7 +179,7 @@ class FlowLoss(nn.Module):
             cc_term = loss_v1 + loss_v2 + loss_v3
 
 
-        if iso_points is not None:
+        if iso_points is not None and iter > self.smooth_after:
             # print("Iso preds NaN: ", torch.isnan(iso_pred).any().item())
             # print("Iso preds finite: ", torch.isfinite(iso_pred).all().item())
 

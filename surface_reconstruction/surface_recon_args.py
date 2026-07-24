@@ -30,6 +30,9 @@ def add_args(parser):
                         help='radius and scaling')
     parser.add_argument('--udf', action='store_true', help='enable udf')
     parser.add_argument('--output_any', action='store_true')
+    parser.add_argument('--slim_output', action='store_true',
+                        help='only write meshes: skip model checkpoints, grid values, '
+                             'ras_p, samplings and source-file backups')
 
     parser.add_argument('--loss_type', type=str, default='siren_wo_e_wo_n_w_morse')
     parser.add_argument('--decay_params', nargs='+', type=float, default=[5, 0.2, 5, 0.4, 0.001, 0],
@@ -41,6 +44,20 @@ def add_args(parser):
                         help='loss terms weights sdf | inter | normal | eikonal | div | morse')
     parser.add_argument('--bidirectional_morse', action='store_true')
     parser.add_argument('--morse_near', action='store_true')
+
+    # --- staged loss schedule (backported from the losses_torch branch) ------
+    # "after N" == inactive while iter <= N, active from N+1. The defaults are
+    # the constants this fork hardcodes (200 in models/losses.py, 100 in
+    # recon_dataset.py), so leaving them alone reproduces this fork exactly.
+    parser.add_argument('--iso_after', type=int, default=200,
+                        help='length of the initialization stage: until this many '
+                             'iterations have passed the zero-isosurface sample set S '
+                             'is not extracted, and the Poisson solve and the Eikonal '
+                             'term use the stroke points Gamma alone')
+    parser.add_argument('--smooth_after', type=int, default=None,
+                        help='iteration after which L_smooth enters the loss; defaults '
+                             'to iso_after (they start together, as in the paper) and '
+                             'is clamped up to it, since L_smooth needs S')
     return parser
 
 

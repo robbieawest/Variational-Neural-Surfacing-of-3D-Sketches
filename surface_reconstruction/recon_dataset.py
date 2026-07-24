@@ -15,10 +15,14 @@ class SuperDataset(data.Dataset):
     # A class to generate synthetic examples of basic shapes.
     # Generates clean and noisy point clouds sampled  + samples on a grid with their distance to the surface (not used in DiGS paper)
     def __init__(self, file_path, n_points, n_samples=128, res=128, sample_type='grid', sapmling_std=0.005,
-                 requires_dist=False, requires_curvatures=False, grid_range=2, evaluator=None):
+                 requires_dist=False, requires_curvatures=False, grid_range=2, evaluator=None,
+                 iso_after=200):
         self.file_path = file_path
         self.n_points = n_points
         self.n_samples = n_samples
+        # matches the loss-side gate: no isosurface is extracted during the
+        # initialization stage (this fork hardcoded 100 here and 200 there)
+        self.iso_after = iso_after
         # self.grid_res = res
         # self.sample_type = sample_type  # grid | gaussian | combined
         # self.sampling_std = sapmling_std
@@ -77,7 +81,7 @@ class SuperDataset(data.Dataset):
         curve_points, curve_noise_points, curve_tangents = self.curve_network.get_uniform_samples(10000, sigma=0.002)
         self.evaluator.set_curve_points(curve_points)
 
-        if self.evaluator.grid_values is None or self.iteration <= 100:
+        if self.evaluator.grid_values is None or self.iteration <= self.iso_after:
             iso_points = np.random.uniform(0., 1.,
                                             size=(0, 3)).astype(np.float32)
             knn_idx = np.zeros((0, 8), dtype=np.int32)
