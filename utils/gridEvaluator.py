@@ -4,6 +4,7 @@ import scipy as sp
 import pyvista as pv
 from skimage import measure
 from utils.utils_DPSR import grid_interp
+import utils.mc_torch as mc_torch
 import open3d as o3d
 import os
 
@@ -24,11 +25,30 @@ class GridEvaluator:
         self.ras_p = None
 
     def set_grid_values(self, grid_values, iso_value):
+        # grid_values may be a GPU tensor: sample_iso_mesh consumes it on-device
+        # every iteration, so losses.py hands it over without a readback. The
+        # occasional CPU consumers convert lazily via _grid_numpy().
         self.grid_values = grid_values
         self.iso_value = iso_value
 
     def get_grid_values(self):
         return self.grid_values, self.iso_value
+
+    def _grid_numpy(self):
+        """grid_values as numpy, converting off the GPU only if needed."""
+        if self.grid_values is None:
+            return None
+        if torch.is_tensor(self.grid_values):
+            return self.grid_values.detach().cpu().numpy()
+        return self.grid_values
+
+    def _grid_tensor(self):
+        """grid_values as a tensor on self.device, uploading only if needed."""
+        if self.grid_values is None:
+            return None
+        if torch.is_tensor(self.grid_values):
+            return self.grid_values.detach()
+        return torch.as_tensor(self.grid_values, device=self.device)
 
     def generate_voxel_centers(self, jitter=True):
         n = self.grid_res
@@ -188,7 +208,9 @@ class GridEvaluator:
         if self.grid_values is None:
             return
 
-        verts, faces, normals, values = measure.marching_cubes(self.grid_values, self.iso_value)
+        # kept on skimage: this runs every 100 iterations, off the hot path, and
+        # wants welded vertices for the PLY (mc_torch emits a triangle soup).
+        verts, faces, normals, values = measure.marching_cubes(self._grid_numpy(), self.iso_value)
         verts = verts / self.grid_res
 
         if path is not None:
@@ -231,7 +253,7 @@ class GridEvaluator:
         print(f"Curve saved to {filename}")
 
     def sample_iso_surface(self, n=50000, eps=0.1):
-        v = self.grid_values
+        v = self._grid_numpy()
 
         in_range = v - self.iso_value > 0
         in_range = in_range.astype(int)
@@ -264,27 +286,32 @@ class GridEvaluator:
         assert self.grid_values is not None, "Grid values not set"
         assert points.min() >= 0 and points.max() <= 1, "Points out of range"
 
-        grid_values = torch.as_tensor(self.grid_values, device="cpu").unsqueeze(-1)
+        grid_values = torch.as_tensor(self._grid_numpy(), device="cpu").unsqueeze(-1)
         query_points = torch.as_tensor(points, device="cpu")
         query_values = grid_interp(grid_values, query_points, batched=False)
         return query_values.numpy()
 
     def sample_iso_mesh(self, n=15000, sigma=0.0):
-        verts, faces, normals, values = measure.marching_cubes(self.grid_values, self.iso_value)
-        verts = verts / self.grid_res
-        # faces = np.array([[3]+list(f) for f in faces])
-        mesh = o3d.geometry.TriangleMesh()
-        mesh.vertices = o3d.utility.Vector3dVector(verts)
-        mesh.triangles = o3d.utility.Vector3iVector(faces)
-        samples = mesh.sample_points_uniformly(n)
-        samples = np.asarray(samples.points)
+        """Sample n points uniformly over the current iso-surface.
+
+        Runs entirely on device: marching cubes and the area-weighted sampler
+        are pure torch (utils/mc_torch.py), so the res^3 grid never leaves the
+        GPU and only the n*3 samples come back. Same distribution as the
+        previous skimage + open3d path, verified against it.
+        """
+        tris = mc_torch.marching_cubes(self._grid_tensor(), self.iso_value)
+        samples = mc_torch.sample_surface(tris, n) / self.grid_res
+        samples = samples.double().cpu().numpy()
+        if samples.shape[0] == 0:
+            return samples
+        # noise stays on the numpy RNG so the seeded draw sequence is unchanged
         noise = np.random.normal(0, 1/self.grid_res, size=samples.shape)
         samples = samples + sigma * noise
         return samples
-    
+
     def save_grid_values(self, path):
         if self.grid_values is not None:
-            np.save(path, self.grid_values)
+            np.save(path, self._grid_numpy())
 
     def load_grid_values(self, path):
         self.grid_values = np.load(path)

@@ -48,7 +48,8 @@ summary(net.decoder, (1, 1024, 3))
 
 # train_set = dataset.ReconDataset(args.data_path, args.n_points, args.n_samples, args.grid_res)
 curve_net = CN.CurveNetwork(args.data_path)
-train_set = dataset.SuperDataset(args.data_path, args.n_points, args.n_samples, args.grid_res, grid_range=args.grid_size/2)
+train_set = dataset.SuperDataset(args.data_path, args.n_points, args.n_samples, args.grid_res, grid_range=args.grid_size/2,
+                                 iso_after=args.iso_after, need_knn=args.cc_weight > 0)
 evaluator = grid_eval.GridEvaluator(grid_res=args.grid_res, grid_size=args.grid_size, device=device)
 # evaluator.load_grid_values(os.path.join(args.logdir, model_name, 'grid_values', '999.npy'))
 evaluator.set_curve_network(curve_net)
@@ -73,7 +74,35 @@ net.to(device)
 
 
 criterion = FlowLoss(weights=args.loss_weights, loss_type=args.loss_type, div_decay=args.morse_decay,
-                      div_type=args.morse_type, bidirectional_morse=args.bidirectional_morse, udf=args.udf)
+                      div_type=args.morse_type, bidirectional_morse=args.bidirectional_morse, udf=args.udf,
+                      iso_after=args.iso_after, smooth_after=args.smooth_after,
+                      smooth_refine_after=args.smooth_refine_after,
+                      smooth_refine_dist=args.smooth_refine_dist,
+                      dpsr_normalize_off=args.dpsr_normalize_off,
+                      cc_weight=args.cc_weight)
+
+# echo the resolved schedule -- the stage bounds are absolute iteration counts,
+# so they do not follow n_samples and are easy to mis-set on a shorter run
+_lo, _hi = args.dpsr_normalize_off
+utils.log_string(
+    'Loss schedule over {} iterations:\n'
+    '  iter <= {:<6d} init stage: L_data + L_curl + L_align + L_Eik(Gamma only), no S extracted\n'
+    '  iter >  {:<6d} S extracted; Poisson and L_Eik use Gamma+S\n'
+    '  iter >  {:<6d} L_smooth on (magnitude + variation)\n'
+    '  iter >  {:<6d} L_smooth refined: variation only, samples further than {} from the strokes\n'
+    '  DPSR gradient normalization off for {} < iter <= {}\n'
+    '  curve-consistency term {}'.format(
+        n_iterations, args.iso_after, args.iso_after, criterion.smooth_after,
+        args.smooth_refine_after, args.smooth_refine_dist, _lo, _hi,
+        'weight {}'.format(args.cc_weight) if args.cc_weight > 0 else 'off (k-NN skipped)'),
+    log_file)
+for _name, _bound in (('iso_after', args.iso_after),
+                      ('smooth_after', criterion.smooth_after),
+                      ('smooth_refine_after', args.smooth_refine_after),
+                      ('dpsr_normalize_off END', _hi)):
+    if _bound >= n_iterations:
+        utils.log_string('  WARNING: {} ({}) is at or beyond the run length ({}), so that '
+                         'stage is never reached'.format(_name, _bound, n_iterations), log_file)
 
 num_batches = len(train_dataloader)
 refine_flag = True
