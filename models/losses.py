@@ -85,7 +85,10 @@ def latent_rg_loss(latent_reg, device):
 
 class FlowLoss(nn.Module):
     def __init__(self, weights=None, loss_type='siren_supervised', div_decay='none',
-                 div_type='l1', bidirectional_morse=True, udf=False):
+                 div_type='l1', bidirectional_morse=True, udf=False,
+                 iso_after=200, smooth_after=None, smooth_refine_after=600,
+                 smooth_refine_dist=0.004, dpsr_normalize_off=(100, 600),
+                 cc_weight=0.0):
         super().__init__()
         if weights is None:
             weights = [3e3, 1e2, 1e2, 5e1, 1e2, 1e1]
@@ -96,6 +99,21 @@ class FlowLoss(nn.Module):
         self.use_morse = True if 'morse' in self.loss_type else False
         self.bidirectional_morse = bidirectional_morse
         self.udf = udf
+
+        # --- staged loss schedule -------------------------------------------
+        # All bounds are exclusive lower / inclusive upper: a stage named
+        # "_after N" is inactive while iter <= N and active from iter N+1.
+        # Defaults reproduce the paper's schedule (Sec. 5.2: "initialization
+        # stage performs 200 steps of Adam, followed by 800 steps of the full
+        # optimization") and the original hardcoded constants.
+        self.iso_after = iso_after
+        # L_smooth needs the isosurface samples S, so it can never start before
+        # them; None means "start together with S", which is what the paper does.
+        self.smooth_after = iso_after if smooth_after is None else max(smooth_after, iso_after)
+        self.smooth_refine_after = smooth_refine_after
+        self.smooth_refine_dist = smooth_refine_dist
+        self.dpsr_normalize_off = tuple(dpsr_normalize_off)
+        self.cc_weight = cc_weight
         # DPSR is deterministic in (res, sig); building it every forward
         # recomputed an res^3 spectral filter on CPU and re-uploaded it each
         # iteration. Build once, lazily, and reuse (see forward).
@@ -125,7 +143,14 @@ class FlowLoss(nn.Module):
         near_tangents = curve_tangents
         iso_points = mnfld_points
 
-        if iso_points is None or iter <= 200:
+        # Stage gates for this iteration. use_iso drives both the Poisson sample
+        # set (Gamma vs Gamma+S) and the Eikonal set; smooth_on additionally
+        # gates L_smooth, so it can be delayed past the point where S first
+        # becomes available.
+        use_iso = iso_points is not None and iter > self.iso_after
+        smooth_on = use_iso and iter > self.smooth_after
+
+        if not use_iso:
             iso_points = None
             ps_points = torch.cat([near_points], dim=1)
             ps_normals = torch.cat([near_pred], dim=1)
@@ -147,10 +172,13 @@ class FlowLoss(nn.Module):
         if self._dpsr is None:
             self._dpsr = DPSR.DPSR(res=(n, n, n), sig=3., shift=True, scale=True).to(device)
         dpsr = self._dpsr
-        if iter <= 600 and iter > 100:
-            v_grid, v_eval = dpsr(torch.clamp(ps_points, 0., 1.), ps_normals, eval_points, avg=False, normalize=False)
-        else:
-            v_grid, v_eval = dpsr(torch.clamp(ps_points, 0., 1.), ps_normals, eval_points, avg=False, normalize=True)
+        # Normalizing the rasterized g counteracts the denser sampling near the
+        # strokes (paper Sec. 5.1), but it is switched off through the middle of
+        # the run while the surface is still moving.
+        norm_lo, norm_hi = self.dpsr_normalize_off
+        normalize = not (norm_lo < iter <= norm_hi)
+        v_grid, v_eval = dpsr(torch.clamp(ps_points, 0., 1.), ps_normals, eval_points,
+                              avg=False, normalize=normalize)
 
         v_grid = v_grid.squeeze(0)
         v_eval = v_eval.squeeze(0)
@@ -158,13 +186,18 @@ class FlowLoss(nn.Module):
         v_sub_curve = v_eval[near_points.shape[1]:]
         sdf_term = (v_curve**2).mean()
 
-        evaluator.set_grid_values(v_grid.detach().cpu().numpy(), 0.0)
+        # keep the res^3 grid on-device: its per-iteration consumer
+        # (sample_iso_mesh) is now pure torch, so this readback -- ~8 MB at
+        # res 128, every iteration -- is no longer needed. The every-100-iters
+        # CPU consumers convert lazily inside GridEvaluator.
+        evaluator.set_grid_values(v_grid.detach(), 0.0)
         evaluator.ras_p = dpsr.ras_p
 
-        if iso_points is not None:
-            # print("KNN index: ", knn_idx.shape)
-            # print("Iso points: ", iso_points.shape)
-
+        # Curve-consistency term. It was previously computed on every iteration
+        # but left out of the loss sum, so both this block and the k-NN search
+        # that feeds it (in SuperDataset.__getitem__) were pure waste. It is now
+        # opt-in: cc_weight > 0 both computes it and adds it to the loss.
+        if use_iso and self.cc_weight > 0:
             knn_points = utils.knn_gather(torch.cat([iso_points], dim=1), knn_idx)
             # print("KNN points: ", knn_points.shape)
 
@@ -180,10 +213,11 @@ class FlowLoss(nn.Module):
             cc_term = loss_v1 + loss_v2 + loss_v3
 
 
-        if iso_points is not None:
-            # print("Iso preds NaN: ", torch.isnan(iso_pred).any().item())
-            # print("Iso preds finite: ", torch.isfinite(iso_pred).all().item())
-
+        if smooth_on:
+            # Everything below feeds L_smooth only -- the shape operator S, its
+            # covariant derivative, and the curve-distance scaling. Gated on
+            # smooth_on so none of it (including the open3d distance query) runs
+            # during the initialization stage.
             iso_dx = utils.gradient(iso_points, iso_pred[:, :, 0])
             iso_dy = utils.gradient(iso_points, iso_pred[:, :, 1])
             iso_dz = utils.gradient(iso_points, iso_pred[:, :, 2])
@@ -277,11 +311,14 @@ class FlowLoss(nn.Module):
 
             density_scale = (533.3 * D_max**2 - 16.7 * D_max + 0.5) * D_mean
 
-            if iter <= 600:
+            if iter <= self.smooth_refine_after:
                 iso_term = (0.5*S_loss + 0.5*ds_loss).squeeze(0).mean() * density_scale
             else:
-                if (D > 0.004).sum() > 0:
-                    iso_term = (ds_loss).squeeze(0)[D > 0.004].mean() * density_scale
+                # refinement stage: drop the magnitude half of L_smooth and only
+                # penalise its variation, away from the strokes themselves
+                far = D > self.smooth_refine_dist
+                if far.sum() > 0:
+                    iso_term = (ds_loss).squeeze(0)[far].mean() * density_scale
                 # else:
                 #     iso_term = (ds_proj_loss).squeeze(0).mean() * D_mean
 
@@ -290,14 +327,11 @@ class FlowLoss(nn.Module):
 
 
         # eikonal_term = eikonal_loss(nonmnfld_grad=iso_pred, mnfld_grad=near_pred, eikonal_type='abs')
-        if iter <= 600:
-            if iso_points is not None:
-            # if False:
-                eikonal_term = relax_eikonal_loss(nonmnfld_grad=iso_pred, mnfld_grad=near_pred, min=0.5, eikonal_type='abs')
-            else:
-                eikonal_term = relax_eikonal_loss(nonmnfld_grad=None, mnfld_grad=near_pred, min=0.5, eikonal_type='abs')
-        else:
-            eikonal_term = relax_eikonal_loss(nonmnfld_grad=iso_pred, mnfld_grad=near_pred, eikonal_type='abs', min=0.5)
+        # During initialization the Eikonal term sees only Gamma (paper Sec 5.2);
+        # once S is in play it covers Gamma+S. The original three-way branch on
+        # iter <= 600 collapsed to these same two cases, so it is folded here.
+        eikonal_term = relax_eikonal_loss(nonmnfld_grad=iso_pred if use_iso else None,
+                                          mnfld_grad=near_pred, min=0.5, eikonal_type='abs')
 
         inter_term = nonmanifold_pred.norm(2, dim=-1).mean()
 
@@ -375,10 +409,12 @@ class FlowLoss(nn.Module):
             + self.weights[2] * inter_term\
             + self.weights[3] * eikonal_term\
             + self.weights[4] * tangent_term\
-            + self.weights[5] * smooth_term\
-            # + 1e3 * cc_term
-            
-            
+            + self.weights[5] * smooth_term
+
+        if self.cc_weight > 0:
+            loss = loss + self.cc_weight * cc_term
+
+
 
         # If multiple surface reconstruction, then latent and latent_reg are defined so reg_term need to be used
         if latent_reg is not None:

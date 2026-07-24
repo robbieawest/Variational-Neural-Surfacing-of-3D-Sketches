@@ -44,6 +44,38 @@ def add_args(parser):
                         help='loss terms weights sdf | inter | normal | eikonal | div | morse')
     parser.add_argument('--bidirectional_morse', action='store_true')
     parser.add_argument('--morse_near', action='store_true')
+
+    # --- staged loss schedule ------------------------------------------------
+    # Every bound is "after N", i.e. inactive while iter <= N, active from N+1.
+    # The defaults reproduce the paper's schedule (Sec. 5.2: a 200-step
+    # initialization stage followed by 800 steps of the full optimization) and
+    # the constants that used to be hardcoded in models/losses.py.
+    parser.add_argument('--iso_after', type=int, default=200,
+                        help='length of the initialization stage: until this many '
+                             'iterations have passed the zero-isosurface sample set S '
+                             'is not extracted at all, and the Poisson solve and the '
+                             'Eikonal term use the stroke points Gamma alone')
+    parser.add_argument('--smooth_after', type=int, default=None,
+                        help='iteration after which L_smooth enters the loss. '
+                             'defaults to iso_after (they start together, as in the '
+                             'paper); clamped up to iso_after since L_smooth needs S. '
+                             'set it higher to sample S for the Poisson/Eikonal terms '
+                             'while leaving the smoothness term off for longer')
+    parser.add_argument('--smooth_refine_after', type=int, default=600,
+                        help='iteration after which L_smooth drops its magnitude half '
+                             'and penalises only the variation of the shape operator, '
+                             'restricted to samples far from the strokes')
+    parser.add_argument('--smooth_refine_dist', type=float, default=0.004,
+                        help='distance from the strokes beyond which samples count '
+                             'towards the refined L_smooth')
+    parser.add_argument('--dpsr_normalize_off', nargs=2, type=int, default=[100, 600],
+                        metavar=('START', 'END'),
+                        help='iteration range (exclusive, inclusive) over which the '
+                             'rasterized gradient field is NOT normalized before the '
+                             'Poisson solve')
+    parser.add_argument('--cc_weight', type=float, default=0.0,
+                        help='weight of the curve-consistency term. 0 disables it and '
+                             'skips the k-NN search that feeds it')
     return parser
 
 
