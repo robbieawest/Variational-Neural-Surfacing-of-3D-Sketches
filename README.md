@@ -1,6 +1,25 @@
 # Variational Neural Surfacing of 3D Sketches
 
-Code of Variational Neural Surfacing of 3D Sketches. ACM Transactions on Graphics (SIGGRAPH Asia 2025).
+Fork of Variational Neural Surfacing of 3D Sketches. ACM Transactions on Graphics (SIGGRAPH Asia 2025).
+
+**Fork details**
+
+Implemented two stages of speedups.
+
+1. Grid dump onto CPU every iteration disabled with --slim-output
+2. Pytorch native marching cubes and others, grid does not leave GPU
+
+Results:
+
+repeat 1/2
+  running step1-upstream [r1] ...   74.6s  init  442.5ms  smooth  807.3ms
+  running step2-fork-main [r1] ...   52.5s  init  224.3ms  smooth  578.4ms
+  running step3-pytorch [r1] ...   41.2s  init  200.4ms  smooth  372.9ms
+repeat 2/2
+  running step1-upstream [r2] ...   75.0s  init  448.0ms  smooth  804.5ms
+  running step2-fork-main [r2] ...   52.6s  init  225.1ms  smooth  576.5ms
+  running step3-pytorch [r2] ...   41.5s  init  200.6ms  smooth  372.7ms
+
 
 [**Project Page**](https://zytadam.github.io/publications/vns/) &nbsp;/ [**Paper**](https://dl.acm.org/doi/10.1145/3757377.3763900)
 
