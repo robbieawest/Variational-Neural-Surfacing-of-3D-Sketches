@@ -48,7 +48,8 @@ summary(net.decoder, (1, 1024, 3))
 
 # train_set = dataset.ReconDataset(args.data_path, args.n_points, args.n_samples, args.grid_res)
 curve_net = CN.CurveNetwork(args.data_path)
-train_set = dataset.SuperDataset(args.data_path, args.n_points, args.n_samples, args.grid_res, grid_range=args.grid_size/2)
+train_set = dataset.SuperDataset(args.data_path, args.n_points, args.n_samples, args.grid_res, grid_range=args.grid_size/2,
+                                 iso_after=args.iso_after)
 evaluator = grid_eval.GridEvaluator(grid_res=args.grid_res, grid_size=args.grid_size, device=device)
 # evaluator.load_grid_values(os.path.join(args.logdir, model_name, 'grid_values', '999.npy'))
 evaluator.set_curve_network(curve_net)
@@ -73,7 +74,8 @@ net.to(device)
 
 
 criterion = FlowLoss(weights=args.loss_weights, loss_type=args.loss_type, div_decay=args.morse_decay,
-                      div_type=args.morse_type, bidirectional_morse=args.bidirectional_morse, udf=args.udf)
+                      div_type=args.morse_type, bidirectional_morse=args.bidirectional_morse, udf=args.udf,
+                      iso_after=args.iso_after, smooth_after=args.smooth_after)
 
 num_batches = len(train_dataloader)
 refine_flag = True
