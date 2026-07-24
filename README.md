@@ -9,8 +9,26 @@ Implemented two stages of speedups.
 1. Grid dump onto CPU every iteration disabled with --slim-output
 2. Pytorch native marching cubes and others, grid does not leave GPU
 
-Results:
+**Results**
 
+100 iterations on the SketchLab excavator sketch — 50 of initialization, then 50 with
+`L_smooth` enabled — at `grid_res 256`, on a Radeon RX 7800 XT under ROCm.
+Mean of 2 repeats; per-iteration times are split by stage.
+
+| step | total | init ms/iter | `L_smooth` ms/iter | speedup |
+|---|---:|---:|---:|---:|
+| 1. upstream | 74.8 s | 445.3 | 805.9 | 1.00× |
+| 2. grid dump disabled (`--slim_output`) | 52.6 s | 224.7 | 577.5 | 1.42× |
+| 3. torch marching cubes, grid stays on GPU | 41.4 s | 200.5 | 372.8 | 1.81× |
+
+Step 2 halves the initialization stage, which extracts no isosurface at all;
+step 3 adds a further 1.55× on the `L_smooth` stage, where the grid readback
+and marching cubes live.
+
+<details>
+<summary>Raw runs</summary>
+
+```
 repeat 1/2
   running step1-upstream [r1] ...   74.6s  init  442.5ms  smooth  807.3ms
   running step2-fork-main [r1] ...   52.5s  init  224.3ms  smooth  578.4ms
@@ -19,6 +37,9 @@ repeat 2/2
   running step1-upstream [r2] ...   75.0s  init  448.0ms  smooth  804.5ms
   running step2-fork-main [r2] ...   52.6s  init  225.1ms  smooth  576.5ms
   running step3-pytorch [r2] ...   41.5s  init  200.6ms  smooth  372.7ms
+```
+
+</details>
 
 
 [**Project Page**](https://zytadam.github.io/publications/vns/) &nbsp;/ [**Paper**](https://dl.acm.org/doi/10.1145/3757377.3763900)
