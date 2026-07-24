@@ -294,7 +294,12 @@ class GridEvaluator:
 
     def save_ras_p(self, path):
         if self.ras_p is not None:
-            np.save(path, self.ras_p)
+            ras_p = self.ras_p
+            # ras_p is now kept as a GPU tensor (see DPSR.forward); convert to
+            # numpy lazily, only here at save time (non-slim, every 100 iters)
+            if hasattr(ras_p, "detach"):
+                ras_p = ras_p.detach().cpu().numpy()
+            np.save(path, ras_p)
     
 
 if __name__ == "__main__":

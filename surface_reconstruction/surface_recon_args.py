@@ -30,6 +30,9 @@ def add_args(parser):
                         help='radius and scaling')
     parser.add_argument('--udf', action='store_true', help='enable udf')
     parser.add_argument('--output_any', action='store_true')
+    parser.add_argument('--slim_output', action='store_true',
+                        help='only write meshes: skip model checkpoints, grid values, '
+                             'ras_p, samplings and source-file backups')
 
     parser.add_argument('--loss_type', type=str, default='siren_wo_e_wo_n_w_morse')
     parser.add_argument('--decay_params', nargs='+', type=float, default=[5, 0.2, 5, 0.4, 0.001, 0],

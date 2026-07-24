@@ -94,7 +94,10 @@ class DPSR(nn.Module):
             else:
                 ras_p = ras_p / (norm + 1e-6)
         
-        self.ras_p = ras_p.detach().cpu().numpy()
+        # keep on-GPU: converting to numpy here forced a full-grid GPU->CPU
+        # sync (~25 MB at res 128) mid-solve every iteration, which drained the
+        # pipeline each step. save_ras_p (non-slim only) converts lazily instead.
+        self.ras_p = ras_p.detach()
 
         ras_s = torch.fft.rfftn(ras_p, dim=(2,3,4))
         ras_s = ras_s.permute(*tuple([0]+list(range(2, self.dim+1))+[self.dim+1, 1]))

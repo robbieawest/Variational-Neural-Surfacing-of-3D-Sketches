@@ -23,10 +23,11 @@ os.makedirs(logdir, exist_ok=True)
 
 # set up logging
 log_file, log_writer_train, log_writer_test, model_outdir = utils.setup_logdir(logdir, args)
-os.system('cp %s %s' % (__file__, logdir))  # backup the current training file
-os.system('cp %s %s' % ('recon_dataset.py', logdir))  # backup the current training file
-os.system('cp %s %s' % ('../models/overfit_network.py', logdir))  # backup the models files
-os.system('cp %s %s' % ('../models/losses.py', logdir))  # backup the losses files
+if not args.slim_output:
+    os.system('cp %s %s' % (__file__, logdir))  # backup the current training file
+    os.system('cp %s %s' % ('recon_dataset.py', logdir))  # backup the current training file
+    os.system('cp %s %s' % ('../models/overfit_network.py', logdir))  # backup the models files
+    os.system('cp %s %s' % ('../models/losses.py', logdir))  # backup the losses files
 
 device = 'cpu' if not torch.cuda.is_available() else 'cuda'
 
@@ -83,13 +84,15 @@ for epoch in range(args.num_epochs):
     # For each batch in the dataloader
     for batch_idx, data in enumerate(train_dataloader):
         if (batch_idx % 100 == 0 or batch_idx == len(train_dataloader) - 1):
-            torch.save(net.state_dict(), os.path.join(model_outdir, str(batch_idx) + '.pth'))
+            if not args.slim_output:
+                torch.save(net.state_dict(), os.path.join(model_outdir, str(batch_idx) + '.pth'))
 
-            os.makedirs(os.path.join(logdir, 'grid_values'), exist_ok=True)
-            evaluator.save_grid_values(path=os.path.join(logdir, 'grid_values', str(batch_idx) + '.npy'))
+                os.makedirs(os.path.join(logdir, 'grid_values'), exist_ok=True)
+                evaluator.save_grid_values(path=os.path.join(logdir, 'grid_values', str(batch_idx) + '.npy'))
             evaluator.plot_grid_values(path=os.path.join(logdir, 'mesh'), batch_id=batch_idx, show=False)
-            os.makedirs(os.path.join(logdir, 'ras_p'), exist_ok=True)
-            evaluator.save_ras_p(path=os.path.join(logdir, 'ras_p', str(batch_idx) + '.npy'))
+            if not args.slim_output:
+                os.makedirs(os.path.join(logdir, 'ras_p'), exist_ok=True)
+                evaluator.save_ras_p(path=os.path.join(logdir, 'ras_p', str(batch_idx) + '.npy'))
 
             # output_dir = os.path.join(logdir, 'vis')
             # os.makedirs(output_dir, exist_ok=True)
@@ -158,7 +161,7 @@ for epoch in range(args.num_epochs):
 
         optimizer.step()
 
-        if (batch_idx % 100 == 0 or batch_idx == len(train_dataloader) - 1):
+        if (batch_idx % 100 == 0 or batch_idx == len(train_dataloader) - 1) and not args.slim_output:
 
             os.makedirs(os.path.join(logdir, 'samplings'), exist_ok=True)
             curve_pos = curve_points.squeeze(0).detach().cpu().numpy()

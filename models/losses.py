@@ -96,6 +96,10 @@ class FlowLoss(nn.Module):
         self.use_morse = True if 'morse' in self.loss_type else False
         self.bidirectional_morse = bidirectional_morse
         self.udf = udf
+        # DPSR is deterministic in (res, sig); building it every forward
+        # recomputed an res^3 spectral filter on CPU and re-uploaded it each
+        # iteration. Build once, lazily, and reuse (see forward).
+        self._dpsr = None
 
     def forward(self, output_pred, mnfld_points, nonmnfld_points, curve_points=None, sub_curve_points=None, curve_tangents=None, knn_idx=None, grid_evaluator=None, iter=None):
         dims = nonmnfld_points.shape[-1]
@@ -140,7 +144,9 @@ class FlowLoss(nn.Module):
 
         eval_points = torch.cat([near_points, sub_curve_points], dim=1)
 
-        dpsr = DPSR.DPSR(res=(n, n, n), sig=3., shift=True, scale=True).to(device)
+        if self._dpsr is None:
+            self._dpsr = DPSR.DPSR(res=(n, n, n), sig=3., shift=True, scale=True).to(device)
+        dpsr = self._dpsr
         if iter <= 600 and iter > 100:
             v_grid, v_eval = dpsr(torch.clamp(ps_points, 0., 1.), ps_normals, eval_points, avg=False, normalize=False)
         else:
